@@ -48,6 +48,7 @@ function gravarFormularioSemSobrescrever(idBase, registro) {
 }
 
 // Identificador de link de formulário: um novo para cada paciente.
+function semAcento(t) { return String(t||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim(); }
 function novoIdFormulario() { return "f"+Date.now().toString(36)+Math.random().toString(36).slice(2,5); }
 
 if(typeof document !== "undefined") {
@@ -2905,7 +2906,7 @@ function ArquivoDriveSection({onCarregar}) {
     setConfirmandoExclusao({ids:[id]});
   };
 
-  const filtrados = arquivos ? arquivos.filter(a => !filtro || extrairNome(a.name).toLowerCase().includes(filtro.toLowerCase()))
+  const filtrados = arquivos ? arquivos.filter(a => !filtro || semAcento(extrairNome(a.name)).includes(semAcento(filtro)))
     .sort((a,b) => ordenacao==="nome" ? extrairNome(a.name).localeCompare(extrairNome(b.name),"pt-BR") : (b.createdTime||b.modifiedTime||"").localeCompare(a.createdTime||a.modifiedTime||"")) : [];
 
   if(!logado) return (
@@ -4722,6 +4723,35 @@ async function gdriveListarArquivos(folderId, cpf) {
   return all.filter(f=>f.name.includes("integra_"+cpfDigits+"_"));
 }
 
+// Arquivo cujo NOME tem o CPF de uma pessoa mas cujo CONTEÚDO é de outra (resíduo de gravações antigas).
+// Nunca apaga: se o dono verdadeiro não tem outro arquivo, renomeia com o CPF dele; se já tem, move
+// para a pasta de revisão. Em ambos os casos o CPF do nome deixa de apontar para o conteúdo errado.
+const GDRIVE_REVISAO_FOLDER_NAME = "Íntegra Clínica — Revisão";
+async function gdriveGetRevisaoFolder() {
+  const h = {Authorization:"Bearer "+_gdriveToken};
+  const r = await fetch("https://www.googleapis.com/drive/v3/files?q=name%3D%27"+encodeURIComponent(GDRIVE_REVISAO_FOLDER_NAME)+"%27+and+mimeType%3D%27application%2Fvnd.google-apps.folder%27+and+trashed%3Dfalse&fields=files(id)",{headers:h});
+  const d = await r.json();
+  if(d.files && d.files.length>0) return d.files[0].id;
+  const cr = await fetch("https://www.googleapis.com/drive/v3/files",{method:"POST",headers:{...h,"Content-Type":"application/json"},body:JSON.stringify({name:GDRIVE_REVISAO_FOLDER_NAME,mimeType:"application/vnd.google-apps.folder"})});
+  const pasta = await cr.json();
+  if(!pasta.id) throw new Error("não foi possível criar a pasta de revisão");
+  return pasta.id;
+}
+async function gdriveResolverArquivoMisturado(arq, cpfDentro, nomeDentro, donoTemOutro) {
+  const h = {Authorization:"Bearer "+_gdriveToken,"Content-Type":"application/json"};
+  const folderId = await gdriveGetFolder();
+  if(cpfDentro && !donoTemOutro) {
+    const novoNome = nomeArquivoPaciente(cpfDentro, (nomeDentro||"p"), arq.name);
+    const res = await fetch("https://www.googleapis.com/drive/v3/files/"+arq.id,{method:"PATCH",headers:h,body:JSON.stringify({name:novoNome})});
+    if(!res.ok) throw new Error("falha ao renomear ("+res.status+")");
+    return "renomeado";
+  }
+  const rev = await gdriveGetRevisaoFolder();
+  const res = await fetch("https://www.googleapis.com/drive/v3/files/"+arq.id+"?addParents="+rev+"&removeParents="+folderId,{method:"PATCH",headers:h,body:JSON.stringify({name:"REVISAR_"+arq.name})});
+  if(!res.ok) throw new Error("falha ao mover ("+res.status+")");
+  return "movido";
+}
+
 // ─── MODELOS DE PROCEDIMENTOS (TEMPLATES) ────────────────────────────────────
 const MODELOS_FB_PATH = "modelos_procedimentos";
 const EQUIPE_FB_PATH = "equipe_clinica";
@@ -4925,7 +4955,7 @@ function DrivePastaModal({onClose, onCarregar}) {
   const excluirUnico = (id) => {
     setConfirmandoExclusao({ids:[id]});
   };
-  const filtrados = arquivos ? arquivos.filter(a => !filtro || extrairNome(a.name).toLowerCase().includes(filtro.toLowerCase()))
+  const filtrados = arquivos ? arquivos.filter(a => !filtro || semAcento(extrairNome(a.name)).includes(semAcento(filtro)))
     .sort((a,b) => ordenacao==="nome" ? extrairNome(a.name).localeCompare(extrairNome(b.name),"pt-BR") : (b.createdTime||b.modifiedTime||"").localeCompare(a.createdTime||a.modifiedTime||"")) : [];
   return (
     <div style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"rgba(0,0,0,0.5)",zIndex:700,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
@@ -7378,7 +7408,7 @@ function FormulariosRecebidos({onImportar}) {
   if(!formularios.length) return <div style={{fontSize:11,color:"#9A8060",padding:12,textAlign:"center"}}>Nenhum formulário recebido ainda.</div>;
 
   const formulariosOrdenados = [...formularios]
-    .filter(f => !filtro || (f.nome||"").toLowerCase().includes(filtro.toLowerCase()))
+    .filter(f => !filtro || semAcento(f.nome||"").includes(semAcento(filtro)))
     .sort((a,b) => ordenacao==="nome"
     ? (a.nome||"").localeCompare(b.nome||"","pt-BR")
     : (b.dataEnvio||"").localeCompare(a.dataEnvio||""));
@@ -7588,6 +7618,7 @@ function App() {
   const [showWelcome, setShowWelcome] = useState(true);
   const [showGlobalPasta, setShowGlobalPasta] = useState(false);
   const [modalSalvar, setModalSalvar] = useState(null); // {msg, onSobrepor, onDuplicar, onCancelar}
+  const [conflitoArq, setConflitoArq] = useState(null); // {nome, nomeDentro, cpfDentro, donoTemOutro, onResolver, onCancelar}
 
   const salvarNoDriveAgora = async (dadosP1, dadosP2, dadosP3, dadosP4) => {
     if(!_gdriveToken) return;
@@ -7821,15 +7852,16 @@ function App() {
   const p1Novo = {...p1Initial, responsavel:p1.responsavel, dataConsulta:p1.dataConsulta, ...camposForm};
 
   // Esse CPF já tem arquivo salvo? Se tiver (e for mesmo dele), abre com TUDO que já estava salvo.
-  let existente = null, dadosExistentes = null, divergente = false;
+  let existente = null, dadosExistentes = null, divergente = null;
   if(_gdriveToken && cpfForm) {
     try {
       const folderId = await gdriveGetFolder();
       const lista = await gdriveListarArquivos(folderId, f.cpf);
-      if(lista.length>0) {
-        const dados = await gdriveCarregarArquivo(lista[0].id);
+      for(const arq of lista) {
+        const dados = await gdriveCarregarArquivo(arq.id);
         const cpfDentro = ((((dados._p1||{}).cpf)||dados.cpf)||"").replace(/\D/g,"");
-        if(cpfDentro===cpfForm) { existente = lista[0]; dadosExistentes = dados; } else { divergente = true; }
+        if(cpfDentro===cpfForm) { existente = arq; dadosExistentes = dados; break; }
+        if(!divergente) divergente = {arq, cpfDentro, nomeDentro:(((dados._p1||{}).nome)||dados.paciente||"").trim()};
       }
     } catch(e) { console.error("Erro ao verificar arquivo existente:", e); }
   }
@@ -7844,7 +7876,29 @@ function App() {
   const p2b = p2EmBranco(), p3b = p3EmBranco(p3), p4b = p4EmBranco(p4State);
   setP1(p1Novo); _setP2Raw(p2b); setP3(p3b); setP4State(p4b);
   driveDesvincular();
-  if(divergente) { showToast("O arquivo salvo com este CPF parece ser de outra pessoa — por segurança nada foi gravado. Use o botão Salvar do topo para decidir.","error"); return; }
+  if(divergente) {
+    // Nada é gravado até o usuário escolher. O dono verdadeiro do conteúdo tem outro arquivo?
+    let donoTemOutro = true;
+    try {
+      if(divergente.cpfDentro) {
+        const fid = await gdriveGetFolder();
+        donoTemOutro = (await gdriveListarArquivos(fid, divergente.cpfDentro)).some(x=>x.id!==divergente.arq.id);
+      }
+    } catch(e) { donoTemOutro = true; }
+    setConflitoArq({
+      nome:p1Novo.nome, nomeDentro:divergente.nomeDentro, cpfDentro:divergente.cpfDentro, donoTemOutro,
+      onResolver: async()=>{
+        setConflitoArq(null);
+        try {
+          const r = await gdriveResolverArquivoMisturado(divergente.arq, divergente.cpfDentro, divergente.nomeDentro, donoTemOutro);
+          showToast(r==="renomeado" ? "Arquivo antigo renomeado com o CPF de "+(divergente.nomeDentro||"seu dono")+". Salvando "+p1Novo.nome+" como paciente nova…" : "Arquivo antigo movido para a pasta de revisão. Salvando "+p1Novo.nome+" como paciente nova…");
+          await salvarNoDriveAgora(p1Novo, p2b, p3b, p4b);
+        } catch(e) { showToast("Não foi possível corrigir: "+e.message,"error"); }
+      },
+      onCancelar: ()=>{ setConflitoArq(null); showToast("Nada foi alterado no Drive. Os dados do formulário continuam na tela, sem salvar.","error"); },
+    });
+    return;
+  }
   if(_gdriveToken) salvarNoDriveAgora(p1Novo, p2b, p3b, p4b);
 }}/>}
       {pag==="p2"&&<P2 data={p2} setData={setP2}/>}
@@ -7978,6 +8032,31 @@ function App() {
               </div>
               <div onClick={modalSalvar.onCancelar} style={{padding:"12px 16px",background:"#fff",color:"#9A8060",border:"1px solid "+BORDER,borderRadius:6,cursor:"pointer",fontSize:12,textAlign:"center"}}>
                 Cancelar
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {conflitoArq&&(
+        <div style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"rgba(0,0,0,0.5)",zIndex:700,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+          <div style={{background:"#fff",borderRadius:10,padding:28,maxWidth:400,width:"90%",boxShadow:"0 8px 32px rgba(0,0,0,0.3)"}}>
+            <div style={{fontSize:15,fontWeight:700,color:GOLD_DARK,marginBottom:8}}>Arquivo com dono diferente</div>
+            <div style={{fontSize:12,color:"#5C4A2A",marginBottom:12,lineHeight:1.6}}>
+              O Drive tem um arquivo com o CPF de <b>{conflitoArq.nome}</b> no nome, mas o conteúdo é de <b>{conflitoArq.nomeDentro||"outra pessoa"}</b> (CPF {conflitoArq.cpfDentro||"não informado"}).
+            </div>
+            <div style={{fontSize:12,color:"#5C4A2A",marginBottom:22,lineHeight:1.6}}>
+              {(conflitoArq.cpfDentro && !conflitoArq.donoTemOutro)
+                ? "Esse é o único arquivo de "+(conflitoArq.nomeDentro||"seu dono")+": será renomeado com o CPF correto, sem apagar nada."
+                : "O arquivo será movido, sem apagar, para a pasta \""+GDRIVE_REVISAO_FOLDER_NAME+"\"."}
+              {" "}Depois, {conflitoArq.nome} é salva como paciente nova.
+            </div>
+            <div style={{display:"flex",flexDirection:"column",gap:8}}>
+              <div onClick={conflitoArq.onResolver} style={{padding:"12px 16px",background:GOLD_DARK,color:"#fff",borderRadius:6,cursor:"pointer",fontSize:13,fontWeight:700,textAlign:"center"}}>
+                Corrigir e salvar {conflitoArq.nome} como nova
+              </div>
+              <div onClick={conflitoArq.onCancelar} style={{padding:"12px 16px",background:"#fff",color:"#9A8060",border:"1px solid "+BORDER,borderRadius:6,cursor:"pointer",fontSize:12,textAlign:"center"}}>
+                Agora não
               </div>
             </div>
           </div>
