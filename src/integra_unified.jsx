@@ -5677,6 +5677,7 @@ function Prontuario({p1, equipeGlobal}) {
   const [pagSalvando, setPagSalvando] = React.useState(false);
   const [showScans, setShowScans] = React.useState(false);
   const [scans, setScans] = React.useState(null);
+  const [scansCount, setScansCount] = React.useState(null); // quantos anexos o paciente aberto tem (null = ainda não sabemos)
   const [enviandoScans, setEnviandoScans] = React.useState(false);
   const [scanProgresso, setScanProgresso] = React.useState("");
   const [showHistorico, setShowHistorico] = React.useState(false);
@@ -5920,8 +5921,22 @@ function Prontuario({p1, equipeGlobal}) {
       setShowNova(false); resetForm();
       setShowFalta(false); resetFalta();
       setShowPagamento(false); resetPagamento();
+      // Anexos do paciente anterior nunca ficam para o novo: fecha a janela e zera a lista e a contagem.
+      setShowScans(false); setScans(null); setScansCount(null);
     }
   },[cpfPaciente]);
+
+  // Contagem de anexos em segundo plano (só metadados, sem baixar imagens): o botão já mostra se há
+  // arquivo, sem precisar abrir a janela e esperar. Só roda com CPF completo e Drive conectado.
+  React.useEffect(()=>{
+    if(cpfPaciente.length!==11 || !driveLogado) return;
+    let ativo = true;
+    const t = setTimeout(()=>{
+      gdriveListarScans(cpfPaciente).then(l=>{ if(ativo) setScansCount(l.length); }).catch(()=>{});
+    }, 600);
+    return ()=>{ ativo = false; clearTimeout(t); };
+  },[cpfPaciente, driveLogado]);
+  const qtdScans = scans!==null ? scans.length : scansCount;
 
   const iniciarEdicaoPagamento = (e) => {
     if(entradaAssinadaPeloPaciente(e)) { showToast(MSG_REGISTRO_TRAVADO,"error"); return; }
@@ -6165,7 +6180,7 @@ function Prontuario({p1, equipeGlobal}) {
       <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:14}}>
         <div onClick={()=>{resetFalta();setShowFalta(true);}} style={{padding:"9px 14px",background:"#fff",border:"1.5px solid #C62828",color:"#C62828",borderRadius:20,fontSize:12,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>Falta</div>
         <div onClick={()=>{resetPagamento();setShowPagamento(true);}} style={{padding:"9px 14px",background:"#fff",border:"1.5px solid #2E7D32",color:"#2E7D32",borderRadius:20,fontSize:12,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>💰 Pagamento</div>
-        <div onClick={abrirScans} style={{padding:"9px 14px",background:"#fff",border:"1.5px solid "+GOLD_DARK,color:GOLD_DARK,borderRadius:20,fontSize:12,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>📎 Arquivos anexados</div>
+        <div onClick={abrirScans} style={{padding:"9px 14px",background:qtdScans>0?GOLD_DARK:"#fff",border:"1.5px solid "+GOLD_DARK,color:qtdScans>0?"#fff":GOLD_DARK,borderRadius:20,fontSize:12,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>📎 Arquivos anexados{qtdScans>0?" · "+qtdScans:""}</div>
         {cpfPaciente&&<div onClick={()=>{setShowHistorico(true);carregarScans();}} style={{padding:"9px 14px",background:"#fff",border:"1.5px solid "+PURPLE,color:PURPLE,borderRadius:20,fontSize:12,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>🖨 Histórico completo</div>}
         {cpfPaciente&&<div onClick={()=>{setPendenciasSel(new Set());setLinkGrupo(null);setShowPendencias(true);}} style={{padding:"9px 14px",background:pendenciasCount>0?"#C62828":"#fff",border:"1.5px solid "+(pendenciasCount>0?"#C62828":"#2E7D32"),color:pendenciasCount>0?"#fff":"#2E7D32",borderRadius:20,fontSize:12,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>⚠️ Assinaturas pendentes{pendenciasCount>0?" · "+pendenciasCount:""}</div>}
       </div>
@@ -7674,6 +7689,20 @@ function App() {
     return ()=>{ if(_fbDb) _fbDb.ref(MODELOS_FB_PATH).off(); };
   }, []);
 
+  // Altura real da barra de ações fixa (muda com a largura da tela: no celular ela quebra em mais linhas).
+  const barraRef = React.useRef(null);
+  const [alturaBarra, setAlturaBarra] = React.useState(52);
+  React.useEffect(()=>{
+    const el = barraRef.current;
+    if(!el) return;
+    const medir = ()=>setAlturaBarra(el.offsetHeight||52);
+    medir();
+    let ro = null;
+    if(typeof ResizeObserver!=="undefined") { ro = new ResizeObserver(medir); ro.observe(el); }
+    window.addEventListener("resize", medir);
+    return ()=>{ if(ro) ro.disconnect(); window.removeEventListener("resize", medir); };
+  });
+
   // Reconexão automática à última sessão foi desativada (ago/2026) — fazia o sistema
   // reabrir sozinho o último paciente trabalhado, mesmo dias depois, o que gerava risco
   // de edição acidental. A sincronização entre computadores continua disponível, mas
@@ -7681,12 +7710,14 @@ function App() {
 
   return (
     <div style={{paddingBottom:64,fontFamily:"'Outfit',system-ui,sans-serif",background:"#FDFAF4",minHeight:"100vh"}}>
+      {/* Espaço do tamanho exato da barra fixa (medido), para ela não cobrir o início da página */}
+      <div className="no-print" style={{height:alturaBarra}}/>
       {pag!=="rel"&&<Header/>}
       <ToastContainer/>
       <DriveAutoSync p1={p1} p2={p2} p3={p3} p4State={p4State} setP1={setP1} setP2={setP2} setP3={setP3} setP4State={setP4State}/>
 
       {/* Barra de ações globais — fixa em TODAS as abas */}
-        <div className="no-print" style={{position:"fixed",top:0,left:0,right:0,zIndex:150,padding:"6px 12px",display:"flex",gap:5,alignItems:"center",justifyContent:"center",flexWrap:"wrap",background:CREAM,borderBottom:"1.5px solid "+BORDER,backdropFilter:"blur(8px)",boxShadow:"0 1px 4px rgba(0,0,0,0.06)"}}>
+        <div ref={barraRef} className="no-print" style={{position:"fixed",top:0,left:0,right:0,zIndex:150,padding:"6px 12px",display:"flex",gap:5,alignItems:"center",justifyContent:"center",flexWrap:"wrap",background:CREAM,borderBottom:"1.5px solid "+BORDER,backdropFilter:"blur(8px)",boxShadow:"0 1px 4px rgba(0,0,0,0.06)"}}>
 
           {/* Pacientes em nuvem — principal */}
           {driveLogado&&(
