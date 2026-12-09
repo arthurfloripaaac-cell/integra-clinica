@@ -1883,6 +1883,9 @@ function excluirRelatorio(id) {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(lista)); } catch(e){}
 }
 
+// Aba "📁 Arquivo" desativada (dez/2026): pouco usada, já que os pacientes abrem pelos botões do topo.
+// O componente continua aqui; para voltar com a aba, mude para true.
+const ABA_ARQUIVO_ATIVA = false;
 function Arquivo({onCarregar}) {
   const [lista, setLista] = useState([]);
   const [busca, setBusca] = useState("");
@@ -2806,6 +2809,35 @@ function ModalConfirmarExclusao({qtd, onConfirmar, onCancelar}) {
   );
 }
 
+// Backup completo (todos os pacientes do Drive + histórico do Prontuário), baixado como um arquivo único.
+async function executarBackupCompleto(setBaixandoBackup) {
+  try {
+    setBaixandoBackup("Preparando...");
+    const lista = await gdriveListarTodos();
+    const pacientes = [];
+    for(let i=0;i<lista.length;i+=5) {
+      setBaixandoBackup("Baixando "+Math.min(i+5,lista.length)+" de "+lista.length+"...");
+      const lote = await Promise.all(lista.slice(i,i+5).map(async a=>{
+        try { return {arquivo:a.name, id:a.id, conteudo:await gdriveCarregarArquivo(a.id)}; }
+        catch(e) { return {arquivo:a.name, id:a.id, erro:e.message}; }
+      }));
+      pacientes.push(...lote);
+    }
+    let prontuarioVisitas = null;
+    try {
+      prontuarioVisitas = await new Promise((res,rej)=>onFirebaseReady(()=>{ _fbDb.ref(PRONTUARIO_FB_PATH).once("value").then(sn=>res(sn.val())).catch(rej); }));
+    } catch(e) { console.error("Backup: prontuário não incluído:", e); }
+    const pacote = {exportadoEm:new Date().toISOString(), totalPacientes:pacientes.length, pacientes, prontuarioVisitas};
+    const url = URL.createObjectURL(new Blob([JSON.stringify(pacote)],{type:"application/json"}));
+    const a = document.createElement("a");
+    a.href = url; a.download = "backup_integra_"+new Date().toISOString().slice(0,10)+".json";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),15000);
+    setBaixandoBackup("");
+    showToast("Backup completo baixado — "+pacientes.length+" pacientes"+(prontuarioVisitas?" e o histórico do Prontuário.":"."));
+  } catch(e) { setBaixandoBackup(""); showToast("Erro no backup: "+e.message,"error"); }
+}
+
 function ArquivoDriveSection({onCarregar}) {
   const logado = useDriveLogado();
   const [arquivos, setArquivos] = React.useState(null);
@@ -2818,33 +2850,7 @@ function ArquivoDriveSection({onCarregar}) {
   const [confirmandoExclusao, setConfirmandoExclusao] = React.useState(null); // {ids:[...]} | null
 
   const [baixandoBackup, setBaixandoBackup] = React.useState("");
-  const baixarBackupCompleto = async () => {
-    try {
-      setBaixandoBackup("Preparando...");
-      const lista = await gdriveListarTodos();
-      const pacientes = [];
-      for(let i=0;i<lista.length;i+=5) {
-        setBaixandoBackup("Baixando "+Math.min(i+5,lista.length)+" de "+lista.length+"...");
-        const lote = await Promise.all(lista.slice(i,i+5).map(async a=>{
-          try { return {arquivo:a.name, id:a.id, conteudo:await gdriveCarregarArquivo(a.id)}; }
-          catch(e) { return {arquivo:a.name, id:a.id, erro:e.message}; }
-        }));
-        pacientes.push(...lote);
-      }
-      let prontuarioVisitas = null;
-      try {
-        prontuarioVisitas = await new Promise((res,rej)=>onFirebaseReady(()=>{ _fbDb.ref(PRONTUARIO_FB_PATH).once("value").then(sn=>res(sn.val())).catch(rej); }));
-      } catch(e) { console.error("Backup: prontuário não incluído:", e); }
-      const pacote = {exportadoEm:new Date().toISOString(), totalPacientes:pacientes.length, pacientes, prontuarioVisitas};
-      const url = URL.createObjectURL(new Blob([JSON.stringify(pacote)],{type:"application/json"}));
-      const a = document.createElement("a");
-      a.href = url; a.download = "backup_integra_"+new Date().toISOString().slice(0,10)+".json";
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(()=>URL.revokeObjectURL(url),15000);
-      setBaixandoBackup("");
-      showToast("Backup completo baixado — "+pacientes.length+" pacientes"+(prontuarioVisitas?" e o histórico do Prontuário.":"."));
-    } catch(e) { setBaixandoBackup(""); showToast("Erro no backup: "+e.message,"error"); }
-  };
+  const baixarBackupCompleto = () => executarBackupCompleto(setBaixandoBackup);
 
   const login = async () => {
     if(!window.location.hostname.includes("integra-clinica") && window.location.hostname !== "localhost") {
@@ -4910,6 +4916,7 @@ async function gdriveCarregarArquivo(fileId) {
 }
 
 function DrivePastaModal({onClose, onCarregar}) {
+  const [baixandoBackup, setBaixandoBackup] = React.useState("");
   const [arquivos, setArquivos] = React.useState(null);
   const [erro, setErro] = React.useState(null);
   const [carregando, setCarregando] = React.useState(null);
@@ -4963,6 +4970,7 @@ function DrivePastaModal({onClose, onCarregar}) {
         <div style={{padding:"0 22px 8px",display:"flex",gap:6}}>
           <div onClick={()=>setOrdenacao("nome")} style={{padding:"3px 10px",borderRadius:20,fontSize:9,fontWeight:700,cursor:"pointer",border:"1px solid "+(ordenacao==="nome"?GOLD_DARK:BORDER),background:ordenacao==="nome"?GOLD_DARK:"#fff",color:ordenacao==="nome"?"#fff":"#9A8060"}}>Nome (A-Z)</div>
           <div onClick={()=>setOrdenacao("recentes")} style={{padding:"3px 10px",borderRadius:20,fontSize:9,fontWeight:700,cursor:"pointer",border:"1px solid "+(ordenacao==="recentes"?GOLD_DARK:BORDER),background:ordenacao==="recentes"?GOLD_DARK:"#fff",color:ordenacao==="recentes"?"#fff":"#9A8060"}}>Mais recentes</div>
+          <div onClick={baixandoBackup?undefined:()=>executarBackupCompleto(setBaixandoBackup)} title="Baixa para o seu computador uma cópia de todos os pacientes e do histórico do Prontuário" style={{marginLeft:"auto",padding:"3px 10px",borderRadius:20,fontSize:9,fontWeight:700,cursor:baixandoBackup?"default":"pointer",border:"1px solid "+GOLD,background:"#fff",color:GOLD_DARK,whiteSpace:"nowrap"}}>{baixandoBackup||"⬇ Backup"}</div>
         </div>
         {selecionados.size>0&&<div style={{padding:"6px 22px",display:"flex",alignItems:"center",gap:8,background:"#FFF0F0",borderBottom:"1px solid #E57373"}}>
           <span style={{fontSize:11,color:"#C62828",flex:1}}>{selecionados.size} selecionado(s)</span>
@@ -5384,6 +5392,9 @@ function DriveAutoSync({p1,p2,p3,p4State,setP1,setP2,setP3,setP4State}) {
   });
   const setAutoOn = (v) => { setAutoOnState(v); try{localStorage.setItem("integra_autosave_on", v?"true":"false");}catch(e){} };
   const logado = useDriveLogado();
+  // Menu flutuante recolhível (a escolha fica lembrada neste aparelho)
+  const [recolhido, setRecolhidoState] = React.useState(()=>{ try{ return localStorage.getItem("integra_menu_recolhido")==="true"; }catch(e){ return false; } });
+  const setRecolhido = (v) => { setRecolhidoState(v); try{localStorage.setItem("integra_menu_recolhido", v?"true":"false");}catch(e){} };
 
   const temDados = p1.nome && p1.nome !== "João da Silva" && p1.nome.trim().length > 2;
   const [aviso, setAviso] = React.useState("");
@@ -5490,8 +5501,11 @@ function DriveAutoSync({p1,p2,p3,p4State,setP1,setP2,setP3,setP4State}) {
   const statusText = status==="saving"?"Salvando...":status==="saved"?"Sincronizado":status==="error"?"Erro ao salvar":status==="conflict"?"Salvamento pausado":status==="loading"?"Carregando...":"";
   const timeFmt = lastSaved ? lastSaved.toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"}) : "";
 
+  const corBorda = status==="saved"?"#4CAF50":status==="error"?"#E57373":status==="conflict"?"#C62828":GOLD;
+  const mostrarMenuCompleto = !recolhido || status==="conflict";
   return (<>
-    <div className="no-print" style={{position:"fixed",top:60,right:12,zIndex:180,display:"flex",alignItems:"center",gap:8,background:"rgba(255,255,255,0.97)",border:"1.5px solid "+(status==="saved"?"#4CAF50":status==="error"?"#E57373":GOLD),borderRadius:12,padding:"8px 14px",boxShadow:"0 3px 12px rgba(0,0,0,0.12)",fontSize:11}}>
+    {!mostrarMenuCompleto && <div className="no-print" onClick={()=>setRecolhido(false)} title="Abrir menu de salvamento" style={{position:"fixed",top:60,right:12,zIndex:180,width:36,height:36,borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",background:"rgba(255,255,255,0.97)",border:"1.5px solid "+corBorda,boxShadow:"0 3px 12px rgba(0,0,0,0.12)",fontSize:15,cursor:"pointer"}}>{statusIcon}</div>}
+    {mostrarMenuCompleto && <div className="no-print" style={{position:"fixed",top:60,right:12,zIndex:180,display:"flex",alignItems:"center",gap:8,background:"rgba(255,255,255,0.97)",border:"1.5px solid "+(status==="saved"?"#4CAF50":status==="error"?"#E57373":GOLD),borderRadius:12,padding:"8px 14px",boxShadow:"0 3px 12px rgba(0,0,0,0.12)",fontSize:11}}>
       <span style={{fontSize:14}}>{statusIcon}</span>
       <div style={{display:"flex",flexDirection:"column",gap:1}}>
         {statusText&&<span style={{color:status==="error"?"#C62828":status==="saved"?"#2E7D32":"#5C4A2A",fontWeight:600,fontSize:11}}>{statusText}</span>}
@@ -5508,7 +5522,8 @@ function DriveAutoSync({p1,p2,p3,p4State,setP1,setP2,setP3,setP4State}) {
       <div onClick={()=>setShowPastaGlobal(true)} style={{padding:"5px 12px",borderRadius:8,cursor:"pointer",background:GOLD_PALE,border:"1.5px solid "+GOLD,color:GOLD_DARK,fontWeight:700,fontSize:10}}>
         ☁ Pacientes
       </div>
-    </div>
+      {status!=="conflict"&&<div onClick={()=>setRecolhido(true)} title="Recolher menu" style={{width:26,height:26,borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",color:"#9A8060",fontSize:16,border:"1px solid "+BORDER,background:"#fff"}}>›</div>}
+    </div>}
     {showPastaGlobal&&<DrivePastaModal onClose={()=>setShowPastaGlobal(false)} onCarregar={(dados,arq)=>{carregarDoDrive(dados,arq);setShowPastaGlobal(false);}}/>}
   </>);
 }
@@ -5604,6 +5619,21 @@ function fmtAssinadoEm(ts) {
   const data = d.toLocaleDateString("pt-BR",{timeZone:"America/Sao_Paulo"});
   const hora = d.toLocaleTimeString("pt-BR",{timeZone:"America/Sao_Paulo",hour:"2-digit",minute:"2-digit"});
   return "Assinado em "+data+" às "+hora;
+}
+// Carimbo da assinatura de quem atendeu: só grava em assinatura nova; registros antigos sem carimbo continuam sem.
+function carimboDentista(original, novaAssinatura) {
+  if(!novaAssinatura) return {assinadoDentistaEm: null};
+  if(original && original.assinaturaDentista === novaAssinatura) return {};
+  return {assinadoDentistaEm: window.firebase.database.ServerValue.TIMESTAMP};
+}
+// Data e hora em que o arquivo foi anexado (horário de envio ao Drive, fuso de Brasília).
+function fmtAnexadoEm(iso, curto) {
+  if(!iso) return "";
+  const d = new Date(iso);
+  if(isNaN(d.getTime())) return "";
+  const data = d.toLocaleDateString("pt-BR",curto?{timeZone:"America/Sao_Paulo",day:"2-digit",month:"2-digit",year:"2-digit"}:{timeZone:"America/Sao_Paulo"});
+  const hora = d.toLocaleTimeString("pt-BR",{timeZone:"America/Sao_Paulo",hour:"2-digit",minute:"2-digit"});
+  return curto ? data+" "+hora : "Anexado em "+data+" às "+hora;
 }
 function CarimboAssinatura({ts}) {
   const txt = fmtAssinadoEm(ts);
@@ -5755,7 +5785,7 @@ function Prontuario({p1, equipeGlobal}) {
       } : null,
     };
     const entradaOriginal = editandoKey ? (todasEntradas||[]).find(x=>x._key===editandoKey) : null;
-    Object.assign(campos, carimboAssinatura(entradaOriginal, campos.assinaturaPaciente));
+    Object.assign(campos, carimboAssinatura(entradaOriginal, campos.assinaturaPaciente), carimboDentista(entradaOriginal, campos.assinaturaDentista));
     const assinaturaMantida = !!(entradaOriginal && entradaOriginal.assinaturaPaciente === assPaciente);
     const nomesForma = {dinheiro:"Dinheiro",pix:"PIX",debito:"Cartão de débito",credito:"Cartão de crédito",boleto:"Boleto"};
     const criarPagamentoVinculado = () => {
@@ -5767,6 +5797,7 @@ function Prontuario({p1, equipeGlobal}) {
         obsInterna: pagObs.trim(), dentistaResponsavel: novoDentistaResp,
         assinaturaDentista: assDentista, assinaturaPaciente: assPaciente,
         statusPaciente: "assinado", criadoEm: new Date().toISOString(),
+        assinadoDentistaEm: window.firebase.database.ServerValue.TIMESTAMP,
         assinadoEm: assinaturaMantida ? (entradaOriginal.assinadoEm||null) : window.firebase.database.ServerValue.TIMESTAMP,
       };
       const keyPag = _fbDb.ref(PRONTUARIO_FB_PATH).push().key;
@@ -5872,7 +5903,7 @@ function Prontuario({p1, equipeGlobal}) {
       statusPaciente: statusPacienteFalta,
     };
     const faltaOriginal = editandoFaltaKey ? (todasEntradas||[]).find(x=>x._key===editandoFaltaKey) : null;
-    Object.assign(campos, carimboAssinatura(faltaOriginal, campos.assinaturaPaciente));
+    Object.assign(campos, carimboAssinatura(faltaOriginal, campos.assinaturaPaciente), carimboDentista(faltaOriginal, campos.assinaturaDentista));
     const aoTerminar = () => {
       setFaltaSalvando(false); setShowFalta(false); resetFalta();
       showToast(editandoFaltaKey ? "Falta atualizada." : "Falta registrada no prontuário.");
@@ -5962,7 +5993,7 @@ function Prontuario({p1, equipeGlobal}) {
       statusPaciente: pagModoAss==="presencial" ? "assinado" : "pendente",
     };
     const pagOriginal = editandoPagamentoKey ? (todasEntradas||[]).find(x=>x._key===editandoPagamentoKey) : null;
-    Object.assign(campos, carimboAssinatura(pagOriginal, campos.assinaturaPaciente));
+    Object.assign(campos, carimboAssinatura(pagOriginal, campos.assinaturaPaciente), carimboDentista(pagOriginal, campos.assinaturaDentista));
     const aoTerminar = () => {
       setPagSalvando(false); setShowPagamento(false); resetPagamento();
       showToast(editandoPagamentoKey ? "Pagamento atualizado." : (pagModoAss==="presencial" ? "Pagamento registrado no prontuário." : "Pagamento salvo — copie o link para o paciente assinar."));
@@ -6055,6 +6086,7 @@ function Prontuario({p1, equipeGlobal}) {
         <div className="no-print" style={{fontSize:11,color:"#9A8060",marginBottom:16}}>Cada página/documento é impresso em tamanho real, um por folha, para manter a leitura do que estava escrito.</div>
         {(scans||[]).filter(s=>s._ehImagem&&s._previewUrl).map((s,i)=>(
           <div key={s.id} style={{pageBreakAfter:"always",breakAfter:"page",marginBottom:20,textAlign:"center"}}>
+            {fmtAnexadoEm(s.createdTime) && <div style={{fontSize:10,color:"#9A8060",textAlign:"left",marginBottom:4}}>{fmtAnexadoEm(s.createdTime)}</div>}
             <img src={s._previewUrl} alt={s.name} style={{maxWidth:"100%",width:"100%",height:"auto"}}/>
           </div>
         ))}
@@ -6103,7 +6135,8 @@ function Prontuario({p1, equipeGlobal}) {
             <div style={{fontSize:10,color:"#9A8060",marginBottom:10}}>Essas páginas não entram na impressão/PDF do histórico acima — a maioria é foto de texto impresso, que fica pequena demais pra ler nesse formato. Use o botão acima pra imprimir só elas, em tamanho real.</div>
             <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:8}}>
               {scans.map((s,idx)=>(
-                <div key={s.id} onClick={()=>{if(!s._previewUrl)return; if(s._ehImagem) setGaleriaIndex(idx); else window.open(s._previewUrl,"_blank");}} style={{border:"1px solid "+BORDER,borderRadius:4,overflow:"hidden",aspectRatio:"1",background:"#F5F2EC",cursor:s._previewUrl?"pointer":"default"}}>
+                <div key={s.id} onClick={()=>{if(!s._previewUrl)return; if(s._ehImagem) setGaleriaIndex(idx); else window.open(s._previewUrl,"_blank");}} style={{position:"relative",border:"1px solid "+BORDER,borderRadius:4,overflow:"hidden",aspectRatio:"1",background:"#F5F2EC",cursor:s._previewUrl?"pointer":"default"}}>
+                  <div style={{position:"absolute",left:0,right:0,bottom:0,zIndex:1,padding:"2px 3px",background:"rgba(0,0,0,0.55)",color:"#fff",fontSize:8,textAlign:"center",pointerEvents:"none"}}>{fmtAnexadoEm(s.createdTime,true)}</div>
                   {!s._previewUrl ? (
                     <div style={{width:"100%",height:"100%",display:"flex",alignItems:"center",justifyContent:"center",fontSize:10,color:"#9A8060"}}>...</div>
                   ) : s._ehImagem ? (
@@ -6128,6 +6161,7 @@ function Prontuario({p1, equipeGlobal}) {
           <div className="no-print" style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.92)",zIndex:400,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center"}}>
             <div onClick={()=>{setGaleriaIndex(null);setGaleriaZoom(false);}} style={{position:"absolute",top:16,right:20,color:"#fff",fontSize:26,cursor:"pointer"}}>✕</div>
             <div style={{position:"absolute",top:18,left:20,color:"#fff",fontSize:13}}>{galeriaIndex+1} / {scans.length}</div>
+            {fmtAnexadoEm(scans[galeriaIndex]?.createdTime) && <div style={{position:"absolute",top:20,left:0,right:0,textAlign:"center",color:"#fff",fontSize:12,pointerEvents:"none"}}>{fmtAnexadoEm(scans[galeriaIndex].createdTime)}</div>}
             {!galeriaZoom && galeriaIndex>0 && <div onClick={()=>{setGaleriaIndex(galeriaIndex-1);setGaleriaZoom(false);}} style={{position:"absolute",left:10,top:"50%",transform:"translateY(-50%)",color:"#fff",fontSize:34,cursor:"pointer",padding:10}}>‹</div>}
             {scans[galeriaIndex]?._previewUrl && (
               <div style={{width:"100%",height:"100%",overflow:galeriaZoom?"auto":"hidden",display:"flex",alignItems:galeriaZoom?"flex-start":"center",justifyContent:galeriaZoom?"flex-start":"center"}}>
@@ -6359,6 +6393,7 @@ function Prontuario({p1, equipeGlobal}) {
               <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8}}>
                 {scans.map((s,idx)=>(
                   <div key={s.id} style={{position:"relative",border:"1px solid "+BORDER,borderRadius:4,overflow:"hidden",aspectRatio:"1",background:"#F5F2EC"}}>
+                    <div style={{position:"absolute",left:0,right:0,bottom:0,zIndex:1,padding:"2px 3px",background:"rgba(0,0,0,0.55)",color:"#fff",fontSize:8,textAlign:"center",pointerEvents:"none"}}>{fmtAnexadoEm(s.createdTime,true)}</div>
                     {!s._previewUrl ? (
                       <div style={{width:"100%",height:"100%",display:"flex",alignItems:"center",justifyContent:"center",fontSize:10,color:"#9A8060"}}>...</div>
                     ) : s._ehImagem ? (
@@ -6401,7 +6436,7 @@ function Prontuario({p1, equipeGlobal}) {
                 <div style={{padding:"0 14px 12px"}}>
                   {e.dentistaResponsavel && <div style={{fontSize:10,fontWeight:700,color:PURPLE,marginBottom:8}}>{e.dentistaResponsavel}</div>}
                   <div style={{display:"flex",gap:16,flexWrap:"wrap",marginBottom:10}}>
-                    {e.assinaturaDentista && <div><div style={{fontSize:9,color:"#9A8060",marginBottom:2}}>Assinatura de quem atendeu</div><img src={e.assinaturaDentista} alt="Assinatura dentista" style={{height:36,border:"1px solid "+BORDER,borderRadius:3,background:"#fff"}}/></div>}
+                    {e.assinaturaDentista && <div><div style={{fontSize:9,color:"#9A8060",marginBottom:2}}>Assinatura de quem atendeu</div><img src={e.assinaturaDentista} alt="Assinatura dentista" style={{height:36,border:"1px solid "+BORDER,borderRadius:3,background:"#fff"}}/><CarimboAssinatura ts={e.assinadoDentistaEm}/></div>}
                     {e.assinaturaPaciente && <div><div style={{fontSize:9,color:"#9A8060",marginBottom:2}}>Paciente</div><img src={e.assinaturaPaciente} alt="Assinatura paciente" style={{height:36,border:"1px solid "+BORDER,borderRadius:3,background:"#fff"}}/><CarimboAssinatura ts={e.assinadoEm}/></div>}
                   </div>
                   {e.statusPaciente==="pendente" && (
@@ -6436,7 +6471,7 @@ function Prontuario({p1, equipeGlobal}) {
                   {e.dentistaResponsavel && <div style={{fontSize:10,fontWeight:700,color:PURPLE,marginBottom:8}}>{e.dentistaResponsavel}</div>}
                   {e.obsInterna && <div style={{fontSize:12,color:"#5C4A2A",lineHeight:1.5,marginBottom:10,padding:"8px 10px",background:"#fff",border:"1px solid "+BORDER,borderRadius:4}}>{e.obsInterna}</div>}
                   <div style={{display:"flex",gap:16,flexWrap:"wrap",marginBottom:10}}>
-                    {e.assinaturaDentista && <div><div style={{fontSize:9,color:"#9A8060",marginBottom:2}}>Assinatura de quem atendeu</div><img src={e.assinaturaDentista} alt="Assinatura" style={{height:36,border:"1px solid "+BORDER,borderRadius:3,background:"#fff"}}/></div>}
+                    {e.assinaturaDentista && <div><div style={{fontSize:9,color:"#9A8060",marginBottom:2}}>Assinatura de quem atendeu</div><img src={e.assinaturaDentista} alt="Assinatura" style={{height:36,border:"1px solid "+BORDER,borderRadius:3,background:"#fff"}}/><CarimboAssinatura ts={e.assinadoDentistaEm}/></div>}
                     {e.assinaturaPaciente && <div><div style={{fontSize:9,color:"#9A8060",marginBottom:2}}>Paciente</div><img src={e.assinaturaPaciente} alt="Assinatura paciente" style={{height:36,border:"1px solid "+BORDER,borderRadius:3,background:"#fff"}}/><CarimboAssinatura ts={e.assinadoEm}/></div>}
                   </div>
                   {e.statusPaciente!=="assinado" && (
@@ -6469,7 +6504,7 @@ function Prontuario({p1, equipeGlobal}) {
           {e.dentistaResponsavel && <div style={{fontSize:10,fontWeight:700,color:PURPLE,marginBottom:6}}>{e.dentistaResponsavel}</div>}
           <div style={{fontSize:12.5,color:"#5C4A2A",lineHeight:1.5,whiteSpace:"pre-wrap",marginBottom:8}}>{e.descricao}</div>
           <div style={{display:"flex",gap:16,flexWrap:"wrap"}}>
-            {e.assinaturaDentista && <div><div style={{fontSize:9,color:"#9A8060",marginBottom:2}}>Quem atendeu</div><img src={e.assinaturaDentista} alt="Assinatura dentista" style={{height:36,border:"1px solid "+BORDER,borderRadius:3,background:"#fff"}}/></div>}
+            {e.assinaturaDentista && <div><div style={{fontSize:9,color:"#9A8060",marginBottom:2}}>Quem atendeu</div><img src={e.assinaturaDentista} alt="Assinatura dentista" style={{height:36,border:"1px solid "+BORDER,borderRadius:3,background:"#fff"}}/><CarimboAssinatura ts={e.assinadoDentistaEm}/></div>}
             {e.assinaturaPaciente && <div><div style={{fontSize:9,color:"#9A8060",marginBottom:2}}>Paciente</div><img src={e.assinaturaPaciente} alt="Assinatura paciente" style={{height:36,border:"1px solid "+BORDER,borderRadius:3,background:"#fff"}}/><CarimboAssinatura ts={e.assinadoEm}/></div>}
           </div>
           {e.statusPaciente!=="assinado" && (
@@ -6580,6 +6615,7 @@ function Prontuario({p1, equipeGlobal}) {
         <div className="no-print" style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.92)",zIndex:400,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center"}}>
           <div onClick={()=>{setGaleriaIndex(null);setGaleriaZoom(false);}} style={{position:"absolute",top:16,right:20,color:"#fff",fontSize:26,cursor:"pointer"}}>✕</div>
           <div style={{position:"absolute",top:18,left:20,color:"#fff",fontSize:13}}>{galeriaIndex+1} / {scans.length}</div>
+            {fmtAnexadoEm(scans[galeriaIndex]?.createdTime) && <div style={{position:"absolute",top:20,left:0,right:0,textAlign:"center",color:"#fff",fontSize:12,pointerEvents:"none"}}>{fmtAnexadoEm(scans[galeriaIndex].createdTime)}</div>}
           {!galeriaZoom && galeriaIndex>0 && <div onClick={()=>{setGaleriaIndex(galeriaIndex-1);setGaleriaZoom(false);}} style={{position:"absolute",left:10,top:"50%",transform:"translateY(-50%)",color:"#fff",fontSize:34,cursor:"pointer",padding:10}}>‹</div>}
           {scans[galeriaIndex]?._previewUrl && (
             <div style={{width:"100%",height:"100%",overflow:galeriaZoom?"auto":"hidden",display:"flex",alignItems:galeriaZoom?"flex-start":"center",justifyContent:galeriaZoom?"flex-start":"center"}}>
@@ -6625,7 +6661,7 @@ function AssinaturaVisitaPublica({visitaId}) {
         cpfPaciente: entrada.cpfPaciente, nomePaciente: entrada.nomePaciente||"", data: entrada.data, descricao: descricaoPag,
         tipo:"pagamento", valor: pend.valor, forma: pend.forma, destinatario: pend.destinatario,
         obsInterna: pend.obsInterna||"", dentistaResponsavel: entrada.dentistaResponsavel,
-        assinaturaDentista: entrada.assinaturaDentista, assinaturaPaciente: assinatura,
+        assinaturaDentista: entrada.assinaturaDentista, assinadoDentistaEm: entrada.assinadoDentistaEm||null, assinaturaPaciente: assinatura,
         statusPaciente: "assinado", criadoEm: new Date().toISOString(),
         assinadoEm: ts || window.firebase.database.ServerValue.TIMESTAMP,
       };
@@ -6753,7 +6789,7 @@ function AssinaturaGrupoPublica({groupId}) {
           cpfPaciente: entrada.cpfPaciente, nomePaciente: entrada.nomePaciente||"", data: entrada.data, descricao: descricaoPag,
           tipo:"pagamento", valor: pend.valor, forma: pend.forma, destinatario: pend.destinatario,
           obsInterna: pend.obsInterna||"", dentistaResponsavel: entrada.dentistaResponsavel,
-          assinaturaDentista: entrada.assinaturaDentista, assinaturaPaciente: assinatura,
+          assinaturaDentista: entrada.assinaturaDentista, assinadoDentistaEm: entrada.assinadoDentistaEm||null, assinaturaPaciente: assinatura,
           statusPaciente: "assinado", criadoEm: new Date().toISOString(),
           assinadoEm: ts,
         };
@@ -8009,7 +8045,7 @@ function App() {
   setPag("p1");
 }}/>}
       {pag==="p5"&&<Prontuario p1={p1} equipeGlobal={equipeGlobal}/>}
-      {pag==="arq"&&<Arquivo onCarregar={(r,arq)=>{
+      {ABA_ARQUIVO_ATIVA&&pag==="arq"&&<Arquivo onCarregar={(r,arq)=>{
         aplicarPacienteSalvo(r, arq, {p1:setP1,p2:setP2,p3:setP3,p4:setP4State}, {p3,p4:p4State});
         setPag("p1");
       }}/>}
@@ -8109,7 +8145,7 @@ function App() {
           {id:"p3",icon:"",label:"Orçamento",hidden:true},
           {id:"rel",icon:"5",label:"Relatório",grupo:"b"},
           {id:"arq",icon:"📁",label:"Arquivo",grupo:"c"},
-        ].filter(tab=>!tab.hidden).map((tab,idx,arr)=>{
+        ].filter(tab=>!tab.hidden&&(tab.id!=="arq"||ABA_ARQUIVO_ATIVA)).map((tab,idx,arr)=>{
           const CORES = {a:{cor:GOLD_DARK,corPale:GOLD_PALE,corAtivo:GOLD},b:{cor:PURPLE,corPale:PURPLE_BORDER,corAtivo:PURPLE_LIGHT},c:{cor:NEUTRO,corPale:NEUTRO_PALE,corAtivo:NEUTRO_LIGHT}};
           const {cor,corPale,corAtivo} = CORES[tab.grupo];
           const ativo = pag===tab.id;
