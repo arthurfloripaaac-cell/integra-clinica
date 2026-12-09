@@ -384,8 +384,9 @@ function maskTelefone(v) {
 // ─── COMPONENTES COMUNS ───────────────────────────
 function Header() {
   return (
-    <div style={{background:"linear-gradient(135deg,#3D1F4E 0%,#2A1538 100%)", padding:"12px 20px", display:"flex", alignItems:"center", justifyContent:"space-between", gap:12}}>
+    <div style={{background:"linear-gradient(135deg,#3D1F4E 0%,#2A1538 100%)", padding:"12px 20px", display:"flex", alignItems:"center", justifyContent:"flex-start", gap:"clamp(10px,2.2vw,16px)"}}>
       <LogoIntegra cor="cinza" altura="clamp(46px,10vw,62px)"/>
+      <div style={{width:1,height:"clamp(26px,5.5vw,34px)",background:GOLD,opacity:0.7,flexShrink:0}}/>
       <DesdeManuscrito tamanho="clamp(17px,3.6vw,22px)"/>
     </div>
   );
