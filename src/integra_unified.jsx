@@ -3630,8 +3630,30 @@ function descreverRegiao(dentes, comNomes=false) {
 const ACHADOS_MAP = {gengivite:"Gengivite",carie_ativa:"Cárie ativa",suspeita_carie:"Suspeita de cárie",perda_ossea:"Perda óssea",retracao:"Retração gengival",desgaste:"Desgaste dentário",erosao:"Erosão dentária",fratura:"Fratura dentária",ausente:"Dentes ausentes"};
 const ACH_CORES = {gengivite:"#E57373",carie_ativa:"#8D6E63",suspeita_carie:"#FFB74D",perda_ossea:"#7986CB",retracao:"#F06292",desgaste:"#4DB6AC",erosao:"#81C784",fratura:"#FF8A65",ausente:"#90A4AE"};
 
+// ─── AVISO: seção do Relatório editada à mão x dados do orçamento ───
+// Impressão digital (texto) dos dados que alimentam cada seção; campos de tela (começam com "_") ficam de fora.
+function estavelRel(v) {
+  if(v===null||v===undefined) return "null";
+  if(Array.isArray(v)) return "["+v.map(estavelRel).join(",")+"]";
+  if(typeof v==="object") return "{"+Object.keys(v).filter(k=>!k.startsWith("_")&&v[k]!==undefined&&typeof v[k]!=="function").sort().map(k=>JSON.stringify(k)+":"+estavelRel(v[k])).join(",")+"}";
+  return JSON.stringify(v);
+}
+function hashTextoRel(t) { let h=5381; for(let i=0;i<t.length;i++){ h=((h<<5)+h+t.charCodeAt(i))|0; } return (h>>>0).toString(36)+":"+t.length; }
+function fpRelatorio(p2, p3, p4State) {
+  const {relatorioAjustes, modoRel, ordemAlternativas, ...p3Dados} = p3||{};
+  return {
+    avaliacao: hashTextoRel(estavelRel(p2||{})),
+    plano: hashTextoRel(estavelRel(p4State||{})),
+    proposta: hashTextoRel(estavelRel([p3Dados, p4State||{}])),
+  };
+}
+const NOMES_SECOES_REL = {avaliacao:"Avaliação Clínica", plano:"Plano de Tratamento", proposta:"Proposta de Investimento"};
+function secoesEditadasRel(ajustes) { const t=(ajustes&&ajustes.textos)||{}; return ["avaliacao","plano","proposta"].filter(id=>t[id]); }
+// Defasada = editada à mão e, depois da edição, os dados de origem mudaram (edições antigas, sem referência, não entram).
+function secoesDefasadasRel(ajustes, fp) { const b=(ajustes&&ajustes.base)||{}; return secoesEditadasRel(ajustes).filter(id=>b[id]&&b[id]!==fp[id]); }
+
 // v3.0
-function SecaoEditavel({id, titulo, ordem, setAjustes, ajustes, editMode, children}) {
+function SecaoEditavel({id, titulo, ordem, setAjustes, ajustes, editMode, fpAtual, children}) {
   const idx = ordem.indexOf(id);
   const override = (ajustes.textos||{})[id] || "";
   const ref = React.useRef(null);
@@ -3642,8 +3664,16 @@ function SecaoEditavel({id, titulo, ordem, setAjustes, ajustes, editMode, childr
     [nova[idx],nova[alvo]] = [nova[alvo],nova[idx]];
     setAjustes({...ajustes, ordem:nova});
   };
+  const registrarInicio = () => { if(ref.current) ref.current.dataset.inicial = ref.current.innerHTML; };
   const salvarEdicao = () => {
-    if(ref.current) setAjustes({...ajustes, textos:{...(ajustes.textos||{}), [id]: ref.current.innerHTML}});
+    if(!ref.current) return;
+    // Só grava se algo mudou de verdade (antes, clicar dentro e fora já "congelava" a seção).
+    if(ref.current.dataset.inicial !== undefined && ref.current.dataset.inicial === ref.current.innerHTML) return;
+    setAjustes({...ajustes, textos:{...(ajustes.textos||{}), [id]: ref.current.innerHTML}, base:{...(ajustes.base||{}), [id]: fpAtual}});
+  };
+  const restaurarPadrao = () => {
+    const base={...(ajustes.base||{})}; delete base[id];
+    setAjustes({...ajustes, textos:{...(ajustes.textos||{}), [id]:""}, base});
   };
   return (
     <div style={{order: idx}}>
@@ -3652,14 +3682,15 @@ function SecaoEditavel({id, titulo, ordem, setAjustes, ajustes, editMode, childr
           <span style={{fontSize:10,fontWeight:700,color:PURPLE,flex:1}}>{titulo}</span>
           <div onClick={()=>mover(-1)} style={{cursor:idx<=0?"default":"pointer",opacity:idx<=0?0.3:1,fontSize:16,color:PURPLE,padding:"2px 8px"}}>▲</div>
           <div onClick={()=>mover(1)} style={{cursor:idx>=ordem.length-1?"default":"pointer",opacity:idx>=ordem.length-1?0.3:1,fontSize:16,color:PURPLE,padding:"2px 8px"}}>▼</div>
-          {override && <div onClick={()=>setAjustes({...ajustes, textos:{...(ajustes.textos||{}), [id]:""}})} style={{fontSize:10,color:"#C62828",cursor:"pointer",padding:"4px 8px",whiteSpace:"nowrap"}}>↺ Restaurar padrão</div>}
+          {override && <span style={{fontSize:9,color:"#7A5C00",background:"#FFF3CD",border:"1px solid #E0B84C",borderRadius:10,padding:"2px 8px",whiteSpace:"nowrap"}}>editado à mão</span>}
+          {override && <div onClick={restaurarPadrao} style={{fontSize:10,color:"#C62828",cursor:"pointer",padding:"4px 8px",whiteSpace:"nowrap"}}>↺ Restaurar padrão</div>}
         </div>
       )}
       {editMode ? (
         override ? (
-          <div ref={ref} contentEditable suppressContentEditableWarning onBlur={salvarEdicao} style={{outline:"1.5px dashed "+PURPLE,outlineOffset:6,cursor:"text",borderRadius:4}} dangerouslySetInnerHTML={{__html:override}}/>
+          <div ref={ref} contentEditable suppressContentEditableWarning onFocus={registrarInicio} onBlur={salvarEdicao} style={{outline:"1.5px dashed "+PURPLE,outlineOffset:6,cursor:"text",borderRadius:4}} dangerouslySetInnerHTML={{__html:override}}/>
         ) : (
-          <div ref={ref} contentEditable suppressContentEditableWarning onBlur={salvarEdicao} style={{outline:"1.5px dashed "+PURPLE,outlineOffset:6,cursor:"text",borderRadius:4}}>{children}</div>
+          <div ref={ref} contentEditable suppressContentEditableWarning onFocus={registrarInicio} onBlur={salvarEdicao} style={{outline:"1.5px dashed "+PURPLE,outlineOffset:6,cursor:"text",borderRadius:4}}>{children}</div>
         )
       ) : (
         override ? <div dangerouslySetInnerHTML={{__html:override}}/> : children
@@ -3674,7 +3705,27 @@ function Relatorio({p1,p2,p3,p4State,onSalvar,salvoOk,isPreview=false,onSetModoR
   const ajustesRel = p3.relatorioAjustes && Array.isArray(p3.relatorioAjustes.ordem) && p3.relatorioAjustes.ordem.length===3
     ? p3.relatorioAjustes
     : {ordem: ORDEM_PADRAO_REL, textos:{}};
-  const setAjustesRel = (novo) => { if(onAjustesChange) onAjustesChange(novo); };
+  // Histórico próprio do modo "Editar relatório" (desfazer/refazer), separado do resto do atendimento
+  const [histRel, setHistRel] = React.useState({past:[], future:[]});
+  React.useEffect(()=>{ setHistRel({past:[], future:[]}); },[p1.cpf]);
+  const setAjustesRel = (novo) => {
+    setHistRel(h=>({past:[...h.past.slice(-49), ajustesRel], future:[]}));
+    if(onAjustesChange) onAjustesChange(novo);
+  };
+  const desfazerRel = () => {
+    if(!histRel.past.length) return;
+    const anterior = histRel.past[histRel.past.length-1];
+    setHistRel({past:histRel.past.slice(0,-1), future:[ajustesRel, ...histRel.future]});
+    if(onAjustesChange) onAjustesChange(anterior);
+  };
+  const refazerRel = () => {
+    if(!histRel.future.length) return;
+    const proximo = histRel.future[0];
+    setHistRel({past:[...histRel.past, ajustesRel], future:histRel.future.slice(1)});
+    if(onAjustesChange) onAjustesChange(proximo);
+  };
+  const fpRel = fpRelatorio(p2, p3, p4State);
+  const defasadasRel = secoesDefasadasRel(ajustesRel, fpRel);
   const _driveData = React.useMemo(()=>({
     id: Date.now(),
     data: new Date().toISOString(),
@@ -3748,8 +3799,28 @@ function Relatorio({p1,p2,p3,p4State,onSalvar,salvoOk,isPreview=false,onSetModoR
 
   return (
     <div className="relatorio-outer" style={{maxWidth:680,margin:"0 auto",padding:"8px 16px 40px"}}>
+      {!isPreview && editModeRelatorio && histRel.past.length>0 && (
+        <div className="no-print" onClick={desfazerRel} style={{position:"fixed",bottom:120,right:16,zIndex:200,background:"rgba(44,24,16,0.92)",color:GOLD_LIGHT,borderRadius:20,padding:"7px 13px",fontSize:10,fontWeight:600,cursor:"pointer",boxShadow:"0 2px 8px rgba(0,0,0,0.3)",display:"flex",alignItems:"center",gap:5,border:"1px solid "+GOLD_DARK}}>↩ Desfazer</div>
+      )}
+      {!isPreview && defasadasRel.length>0 && (
+        <div className="no-print" style={{marginBottom:12,padding:"12px 14px",background:"#FFF8E1",border:"1.5px solid #E0B84C",borderRadius:8,fontSize:12,color:"#5C4A2A",lineHeight:1.6}}>
+          <div style={{fontWeight:700,color:"#7A5C00",marginBottom:4}}>⚠ Trecho editado à mão diferente do orçamento</div>
+          <div style={{marginBottom:8}}>Depois da edição, os dados de origem mudaram. Os trechos abaixo não acompanham as mudanças e podem mostrar valores ou informações antigas.</div>
+          {defasadasRel.map(id=>(
+            <div key={id} style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",padding:"6px 0",borderTop:"1px solid #F0DFA8"}}>
+              <span style={{fontWeight:700,flex:1,minWidth:140}}>{NOMES_SECOES_REL[id]}</span>
+              <div onClick={()=>{const base={...(ajustesRel.base||{})}; delete base[id]; setAjustesRel({...ajustesRel, textos:{...(ajustesRel.textos||{}), [id]:""}, base});}} style={{padding:"6px 12px",borderRadius:16,border:"1.5px solid #C62828",color:"#C62828",background:"#fff",fontSize:11,fontWeight:700,cursor:"pointer"}}>↺ Restaurar padrão</div>
+              <div onClick={()=>setAjustesRel({...ajustesRel, base:{...(ajustesRel.base||{}), [id]:fpRel[id]}})} style={{padding:"6px 12px",borderRadius:16,border:"1.5px solid #7A5C00",color:"#7A5C00",background:"#fff",fontSize:11,fontWeight:700,cursor:"pointer"}}>Já revisei</div>
+            </div>
+          ))}
+        </div>
+      )}
       {!isPreview && (
-        <div className="no-print" style={{display:"flex",justifyContent:"flex-end",marginBottom:10}}>
+        <div className="no-print" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:10}}>
+          <div style={{display:"flex",gap:6}}>
+            {editModeRelatorio && <div onClick={desfazerRel} title="Desfazer a última alteração do relatório" style={{padding:"8px 14px",borderRadius:20,fontSize:12,fontWeight:700,border:"1.5px solid "+PURPLE_BORDER,color:PURPLE,background:"#fff",opacity:histRel.past.length?1:0.35,cursor:histRel.past.length?"pointer":"default"}}>↩ Desfazer</div>}
+            {editModeRelatorio && <div onClick={refazerRel} title="Refazer" style={{padding:"8px 14px",borderRadius:20,fontSize:12,fontWeight:700,border:"1.5px solid "+PURPLE_BORDER,color:PURPLE,background:"#fff",opacity:histRel.future.length?1:0.35,cursor:histRel.future.length?"pointer":"default"}}>↪ Refazer</div>}
+          </div>
           <div onClick={()=>setEditModeRelatorio(!editModeRelatorio)} style={{padding:"8px 16px",borderRadius:20,fontSize:12,fontWeight:700,cursor:"pointer",border:"1.5px solid "+PURPLE,background:editModeRelatorio?PURPLE:"#fff",color:editModeRelatorio?"#fff":PURPLE}}>{editModeRelatorio?"✓ Concluir edição":"✎ Editar relatório"}</div>
         </div>
       )}
@@ -3818,7 +3889,7 @@ function Relatorio({p1,p2,p3,p4State,onSalvar,salvoOk,isPreview=false,onSetModoR
           </>}
 
           {/* Avaliação Clínica */}
-          {temAval && <SecaoEditavel id="avaliacao" titulo="Avaliação Clínica" ordem={ajustesRel.ordem} ajustes={ajustesRel} setAjustes={setAjustesRel} editMode={editModeRelatorio}>
+          {temAval && <SecaoEditavel id="avaliacao" fpAtual={fpRel.avaliacao} titulo="Avaliação Clínica" ordem={ajustesRel.ordem} ajustes={ajustesRel} setAjustes={setAjustesRel} editMode={editModeRelatorio}>
             <div className="rel-section-title" style={{display:"flex",alignItems:"center",gap:10,marginBottom:14,marginTop:20}}>
               <span style={{fontSize:11,letterSpacing:2.5,textTransform:"uppercase",color:PURPLE,fontWeight:700}}>Avaliação Clínica</span>
               <div style={{flex:1,height:1,background:BORDER}}/>
@@ -3845,7 +3916,7 @@ function Relatorio({p1,p2,p3,p4State,onSalvar,salvoOk,isPreview=false,onSetModoR
 
           {/* Plano de Tratamento */}
           {/* Plano de Tratamento */}
-          {temPlano && <SecaoEditavel id="plano" titulo="Plano de Tratamento" ordem={ajustesRel.ordem} ajustes={ajustesRel} setAjustes={setAjustesRel} editMode={editModeRelatorio}>
+          {temPlano && <SecaoEditavel id="plano" fpAtual={fpRel.plano} titulo="Plano de Tratamento" ordem={ajustesRel.ordem} ajustes={ajustesRel} setAjustes={setAjustesRel} editMode={editModeRelatorio}>
             <div className="rel-section-title" style={{display:"flex",alignItems:"center",gap:10,marginBottom:14,marginTop:20}}>
               <span style={{fontSize:11,letterSpacing:2.5,textTransform:"uppercase",color:PURPLE,fontWeight:700}}>Plano de Tratamento</span>
               <div style={{flex:1,height:1,background:BORDER}}/>
@@ -3873,7 +3944,7 @@ function Relatorio({p1,p2,p3,p4State,onSalvar,salvoOk,isPreview=false,onSetModoR
           </SecaoEditavel>}
 
           {/* Proposta de Investimento (Propostas individuais + Proposta Financeira) */}
-          <SecaoEditavel id="proposta" titulo="Proposta de Investimento" ordem={ajustesRel.ordem} ajustes={ajustesRel} setAjustes={setAjustesRel} editMode={editModeRelatorio}>
+          <SecaoEditavel id="proposta" fpAtual={fpRel.proposta} titulo="Proposta de Investimento" ordem={ajustesRel.ordem} ajustes={ajustesRel} setAjustes={setAjustesRel} editMode={editModeRelatorio}>
           {/* Propostas individuais por procedimento */}
           {(()=>{
             const itensSep0 = [...(p4State?.itens||[]).filter(it=>it.ativo&&it.proposta),...(p4State?.customProcs||[]).filter(it=>it.ativo&&it.proposta)];
@@ -7952,6 +8023,21 @@ function App() {
   if(_gdriveToken) salvarNoDriveAgora(p1Novo, p2b, p3b, p4b);
 }}/>}
       {pag==="p2"&&<P2 data={p2} setData={setP2}/>}
+      {pag==="p4"&&(()=>{
+        const ajR = p3.relatorioAjustes;
+        const editadasR = secoesEditadasRel(ajR);
+        if(!editadasR.length) return null;
+        const defR = secoesDefasadasRel(ajR, fpRelatorio(p2,p3,p4State));
+        const alerta = defR.length>0;
+        return (
+          <div className="no-print" style={{maxWidth:900,margin:"8px auto 0",padding:"0 16px"}}>
+            <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",padding:"8px 12px",borderRadius:8,fontSize:11,lineHeight:1.5,background:alerta?"#FFF8E1":GOLD_PALE,border:"1px solid "+(alerta?"#E0B84C":BORDER),color:alerta?"#7A5C00":"#5C4A2A"}}>
+              <span style={{flex:1,minWidth:200}}>{alerta?"⚠ O Relatório tem texto editado à mão que ficou diferente deste orçamento: "+defR.map(id=>NOMES_SECOES_REL[id]).join(", ")+".":"✎ O Relatório tem texto editado à mão ("+editadasR.map(id=>NOMES_SECOES_REL[id]).join(", ")+"). Mudanças aqui não alteram esses trechos."}</span>
+              <span onClick={()=>setPag("rel")} style={{padding:"4px 10px",borderRadius:14,border:"1px solid "+(alerta?"#7A5C00":GOLD_DARK),color:alerta?"#7A5C00":GOLD_DARK,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>Abrir Relatório</span>
+            </div>
+          </div>
+        );
+      })()}
       {pag==="p4"&&<P4 onTotalChange={(total) => { setP4Total(total); if(total > 0) sp3("vb", String(total)); else if(p3.vb === String(p4Total)) sp3("vb",""); }} p4State={p4State} setP4State={setP4State} modelos={modelos} setModelos={setModelos} p3={p3} setP3={v=>setP3(prev=>({...prev,...v}))}/>}
       {pag==="p4"&&(p3.modoRel==="soma"||p3.modoRel==="ambos")&&(
         <div style={{maxWidth:620,margin:"0 auto",padding:"0 16px 90px"}}>
